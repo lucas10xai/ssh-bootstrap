@@ -153,7 +153,7 @@ install_tailscale_macos() {
 }
 
 tailscale_up() {
-  local host="${TS_HOSTNAME:-$(default_hostname)}" i
+  local host="${TS_HOSTNAME:-$(default_hostname)}" i out
   if "$TS" ip -4 >/dev/null 2>&1; then log "already connected to the tailnet"; return; fi
   [ -n "${TS_AUTHKEY:-}" ] || die "TS_AUTHKEY is required (create one at https://login.tailscale.com/admin/settings/keys)"
   local args=(up "--authkey=$TS_AUTHKEY" "--hostname=$host")
@@ -161,7 +161,9 @@ tailscale_up() {
   [ -n "$TS_TAGS" ] && args+=("--advertise-tags=$TS_TAGS")
   log "joining tailnet as '$host'"
   for i in 1 2 3 4 5; do
-    "$TS" "${args[@]}" && return
+    if out="$("$TS" "${args[@]}" 2>&1)"; then [ -z "$out" ] || printf '%s\n' "$out"; return; fi
+    printf '%s\n' "$out" >&2
+    case "$out" in *"invalid key"*|*expired*|*revoked*) die "auth key rejected by Tailscale; create a new one" ;; esac
     warn "tailscale up failed (attempt $i/5), retrying"; sleep 3
   done
   die "tailscale up failed"

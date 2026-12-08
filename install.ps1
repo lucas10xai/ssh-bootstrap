@@ -174,14 +174,22 @@ function Install-Bootstrap {
         $bak = "$cfg.ssh-bootstrap.bak"
         if (-not (Test-Path $bak)) { Copy-Item $cfg $bak }
         $orig = Get-Content $bak
-        $block = @($marker, 'PasswordAuthentication no', 'PubkeyAuthentication yes')
-        Set-Content -Path $cfg -Value ($block + $orig) -Encoding ascii   # first value wins in sshd
-        Run $sshdExe @('-t') | Out-Null
-        if ($LASTEXITCODE -ne 0) {
+        # Try the strictest block first; fall back if this OpenSSH build rejects a keyword.
+        $candidates = @(
+            @($marker, 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PubkeyAuthentication yes'),
+            @($marker, 'PasswordAuthentication no', 'PubkeyAuthentication yes')
+        )
+        $applied = $false
+        foreach ($block in $candidates) {
+            Set-Content -Path $cfg -Value ($block + $orig) -Encoding ascii   # first value wins in sshd
+            Run $sshdExe @('-t') | Out-Null
+            if ($LASTEXITCODE -eq 0) { $applied = $true; break }
+        }
+        if ($applied) {
+            Log "SSH password logins disabled (key-only)"
+        } else {
             Copy-Item $bak $cfg -Force
             Warn "sshd rejected the hardening config; restored the original"
-        } else {
-            Log "SSH password logins disabled (key-only)"
         }
     }
     Restart-Service sshd

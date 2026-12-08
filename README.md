@@ -1,6 +1,26 @@
 # ssh-bootstrap
 
-Máy mới chạy **một lệnh** là vào được tailnet và SSH được. Hỗ trợ Linux, macOS, Windows.
+Máy mới chạy **một lệnh** (hoặc để agent chạy skill) là vào được tailnet và SSH được. Hỗ trợ Linux, macOS, Windows.
+Repo này cũng là một **agent skill** (`SKILL.md` ở gốc).
+
+## Dùng như skill (khuyên dùng)
+
+Trên máy mới, cài skill một lần rồi bảo agent chạy nó:
+
+```bash
+npx skills add lucas10xai/ssh-bootstrap -g -y
+```
+
+Sau đó nói với agent: *"chạy skill ssh-bootstrap"* (kèm auth key nếu có, ví dụ `key: tskey-auth-xxxx`).
+Agent tự nhận biết hệ điều hành, chạy script phù hợp, kiểm tra kết quả và báo lại IP cùng lệnh `ssh`.
+
+Agent không cài skill được thì dán dòng này cho nó:
+
+> Đọc https://raw.githubusercontent.com/lucas10xai/ssh-bootstrap/main/SKILL.md và làm theo.
+
+**Không có auth key thì sao?** Skill vẫn chạy hết. Cuối cùng nó in ra một URL đăng nhập Tailscale. Anh mở URL trong trình duyệt, duyệt máy một lần, và máy tự vào tailnet. Có auth key thì không cần bước này.
+
+## Chạy tay (không qua agent)
 
 Script làm các việc sau:
 

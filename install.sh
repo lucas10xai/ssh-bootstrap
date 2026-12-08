@@ -10,7 +10,8 @@
 # It never opens port 22 to the public internet.
 #
 # Environment:
-#   TS_AUTHKEY     required unless the machine is already on the tailnet
+#   TS_AUTHKEY     optional. Without it the script prints a login URL to approve
+#                  once in a browser (machine joins after approval)
 #   TS_HOSTNAME    tailnet hostname (default: system hostname)
 #   TS_TAGS        comma list, e.g. tag:server (only if the auth key allows it)
 #   TARGET_USER    account that receives the SSH key (default: $SUDO_USER, else
@@ -31,6 +32,7 @@ MARKER="# managed by ssh-bootstrap"
 
 OS=""
 SSHD=""
+LOGIN_URL=""
 TS=""
 TS_SSH=1
 
@@ -155,10 +157,21 @@ install_tailscale_macos() {
 tailscale_up() {
   local host="${TS_HOSTNAME:-$(default_hostname)}" i out
   if "$TS" ip -4 >/dev/null 2>&1; then log "already connected to the tailnet"; return; fi
-  [ -n "${TS_AUTHKEY:-}" ] || die "TS_AUTHKEY is required (create one at https://login.tailscale.com/admin/settings/keys)"
-  local args=(up "--authkey=$TS_AUTHKEY" "--hostname=$host")
+  local args=(up "--hostname=$host")
   [ "$TS_SSH" = 1 ] && args+=(--ssh)
   [ -n "$TS_TAGS" ] && args+=("--advertise-tags=$TS_TAGS")
+  if [ -z "${TS_AUTHKEY:-}" ]; then
+    # No auth key: start the interactive login, capture the URL and carry on.
+    # The daemon keeps the pending login, so the machine joins as soon as the
+    # URL is approved in a browser, even after this script has exited.
+    log "no TS_AUTHKEY: starting browser login as '$host'"
+    out="$("$TS" "${args[@]}" --timeout=20s 2>&1 || true)"
+    LOGIN_URL="$(printf '%s\n' "$out" | grep -Eo 'https://login\.tailscale\.com/[^[:space:]]+' | head -n1 || true)"
+    if "$TS" ip -4 >/dev/null 2>&1; then LOGIN_URL=""; return; fi
+    [ -n "$LOGIN_URL" ] || warn "no login URL captured; output was: $out"
+    return
+  fi
+  args+=("--authkey=$TS_AUTHKEY")
   log "joining tailnet as '$host'"
   for i in 1 2 3 4 5; do
     if out="$("$TS" "${args[@]}" 2>&1)"; then [ -z "$out" ] || printf '%s\n' "$out"; return; fi
@@ -296,10 +309,17 @@ main() {
 
   ip="$("$TS" ip -4 2>/dev/null | head -n1 || true)"
   log "done"
-  printf '\nConnect from a machine on the same tailnet:\n  ssh %s@%s\n\n' "$user" "${ip:-<tailscale-ip>}"
+  if [ -n "$LOGIN_URL" ]; then
+    printf '\nLOGIN REQUIRED: open this URL in a browser and approve the device:\n  %s\nThen run: %s ip -4\n\n' "$LOGIN_URL" "$TS"
+  else
+    printf '\nConnect from a machine on the same tailnet:\n  ssh %s@%s\n\n' "$user" "${ip:-<tailscale-ip>}"
+  fi
   # shellcheck disable=SC2088  # literal ~ is intended: it is text for the user
   printf '~/.ssh/config:\n  Host %s\n      HostName %s\n      User %s\n      IdentityFile ~/.ssh/id_ed25519\n\n' \
     "${TS_HOSTNAME:-$(default_hostname)}" "${ip:-<tailscale-ip>}" "$user"
+  # One machine-readable line for agents/scripts.
+  printf 'BOOTSTRAP_RESULT user=%s ip=%s host=%s login_url=%s\n' \
+    "$user" "${ip:-none}" "${TS_HOSTNAME:-$(default_hostname)}" "${LOGIN_URL:-none}"
 }
 
 # The script may be piped into bash; keep stdin away from child processes so

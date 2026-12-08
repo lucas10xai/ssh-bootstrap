@@ -9,7 +9,8 @@
 # It never opens port 22 to the public internet.
 #
 # Environment:
-#   TS_AUTHKEY        required unless the machine is already on the tailnet
+#   TS_AUTHKEY        optional. Without it the script prints a login URL to approve
+#                     once in a browser (machine joins after approval)
 #   TS_HOSTNAME       tailnet hostname (default: computer name)
 #   TS_TAGS           e.g. tag:server (only if the auth key allows it)
 #   TARGET_USER       account that receives the SSH key (default: current user)
@@ -66,27 +67,42 @@ function Install-Bootstrap {
     $svc = Get-Service -Name 'Tailscale' -ErrorAction SilentlyContinue
     if ($svc -and $svc.Status -ne 'Running') { Start-Service 'Tailscale' }
 
+    $loginUrl = $null
     Run $tsExe @('ip','-4') | Out-Null
     if ($LASTEXITCODE -eq 0) {
         Log "already connected to the tailnet"
     } else {
-        if ([string]::IsNullOrEmpty($authKey)) {
-            throw 'TS_AUTHKEY is required. Set $env:TS_AUTHKEY first (https://login.tailscale.com/admin/settings/keys).'
-        }
-        $upArgs = @('up', "--authkey=$authKey", "--hostname=$tsHost", '--unattended')
+        $upArgs = @('up', "--hostname=$tsHost", '--unattended')
         $tags = EnvOr 'TS_TAGS' ''
         if ($tags) { $upArgs += "--advertise-tags=$tags" }
-        Log "joining tailnet as '$tsHost'"
-        $ok = $false
-        foreach ($i in 1..5) {
-            Run $tsExe $upArgs | Out-Null
-            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
-            Warn "tailscale up failed (attempt $i/5), retrying"
-            Start-Sleep -Seconds 3
+        if ([string]::IsNullOrEmpty($authKey)) {
+            # No auth key: start the interactive login, capture the URL and carry on.
+            # The Tailscale service keeps the pending login, so the machine joins as
+            # soon as the URL is approved in a browser.
+            Log "no TS_AUTHKEY: starting browser login as '$tsHost'"
+            $out = (Run $tsExe ($upArgs + '--timeout=20s')) -join "`n"
+            $m = [regex]::Match($out, 'https://login\.tailscale\.com/\S+')
+            Run $tsExe @('ip','-4') | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                if ($m.Success) { $loginUrl = $m.Value } else { Warn "no login URL captured; output was: $out" }
+            }
+        } else {
+            $upArgs += "--authkey=$authKey"
+            Log "joining tailnet as '$tsHost'"
+            $ok = $false
+            foreach ($i in 1..5) {
+                $out = (Run $tsExe $upArgs) -join "`n"
+                if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+                if ($out -match 'invalid key|expired|revoked') { throw "auth key rejected by Tailscale; create a new one" }
+                Warn "tailscale up failed (attempt $i/5), retrying"
+                Start-Sleep -Seconds 3
+            }
+            if (-not $ok) { throw "tailscale up failed" }
         }
-        if (-not $ok) { throw "tailscale up failed" }
     }
-    $tsIp = ((Run $tsExe @('ip','-4')) | Select-Object -First 1)
+    $tsIp = $null
+    $ipOut = Run $tsExe @('ip','-4')
+    if ($LASTEXITCODE -eq 0) { $tsIp = ($ipOut | Select-Object -First 1) }
 
     # ---- OpenSSH Server ----------------------------------------------------
     $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
@@ -172,14 +188,24 @@ function Install-Bootstrap {
 
     Log "done"
     Write-Host ""
-    Write-Host "Connect from a machine on the same tailnet:"
-    Write-Host "  ssh $user@$tsIp"
+    if ($loginUrl) {
+        Write-Host "LOGIN REQUIRED: open this URL in a browser and approve the device:"
+        Write-Host "  $loginUrl"
+        Write-Host "Then run: & '$tsExe' ip -4"
+    } else {
+        Write-Host "Connect from a machine on the same tailnet:"
+        Write-Host "  ssh $user@$tsIp"
+    }
     Write-Host ""
+    $ipShown = if ($tsIp) { $tsIp } else { '<tailscale-ip>' }
     Write-Host "~/.ssh/config:"
     Write-Host "  Host $tsHost"
-    Write-Host "      HostName $tsIp"
+    Write-Host "      HostName $ipShown"
     Write-Host "      User $user"
     Write-Host "      IdentityFile ~/.ssh/id_ed25519"
+    $ipField = if ($tsIp) { $tsIp } else { 'none' }
+    $urlField = if ($loginUrl) { $loginUrl } else { 'none' }
+    Write-Host "BOOTSTRAP_RESULT user=$user ip=$ipField host=$tsHost login_url=$urlField"
 }
 
 Install-Bootstrap
